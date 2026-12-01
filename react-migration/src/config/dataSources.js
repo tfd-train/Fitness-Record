@@ -1,0 +1,16 @@
+// ── Google Sheet 資料來源 ───────────────────────────────────
+// 在這裡登記的試算表，所有人開啟系統時都會自動載入（與 GAS 雲端資料合併）。
+// 同一期別若同時存在於 GAS 與 Google Sheet，以 Google Sheet 為準。
+//
+// 試算表共用設定需為「知道連結的任何人 → 檢視者」。
+//
+// 欄位說明：
+//   year      年度（民國），例如 '115'
+//   semester  '上半年' 或 '下半年'；若試算表有「期別」或「上下半年」欄位，以欄位為準
+//   url       試算表網址（可直接貼瀏覽器網址列，含 #gid=… 會讀取該分頁）
+//   sheet     （選填）分頁名稱，填了會優先於網址中的 gid
+//
+// 範例：
+//   { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/XXXX/edit#gid=0' },
+export const SHEET_SOURCES = [
+];

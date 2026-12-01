@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BRIGADES, DEFAULT_PERIOD,
-  calcRecord, getAgeGroup, getSquadForUnit, loadFromGAS, parsePeriod,
+  calcRecord, getSquadForUnit, loadFromGAS, parsePeriod, recordPeriodKey,
 } from './lib/fitnessCore.js';
+import { getLocalSources, loadSheetSources, mergeImported } from './lib/sheetImport.js';
+import { SHEET_SOURCES } from './config/dataSources.js';
 import { pages, PAGE_SIZE, SCORE_COLS } from './constants/appConstants.js';
 import { useLocalRecords } from './hooks/useLocalRecords.js';
 import { gasPost } from './services/gasClient.js';
@@ -13,6 +15,7 @@ import { Pagination } from './components/Pagination.jsx';
 import { RadarChart, BarChart } from './components/Charts.jsx';
 import { RecordModal } from './components/RecordModal.jsx';
 import { ExportModal } from './components/ExportModal.jsx';
+import { ImportModal } from './components/ImportModal.jsx';
 import { TrainingPage } from './pages/TrainingPage.jsx';
 import { DashboardPage } from './pages/DashboardPage.jsx';
 import { RecordsPage } from './pages/RecordsPage.jsx';
@@ -50,6 +53,7 @@ export function App() {
   const [editTarget, setEditTarget] = useState(null); // null=closed, {}=new, record=editing
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [trainingRecordsForExport, setTrainingRecordsForExport] = useState([]);
 
   // personal analysis state
@@ -134,22 +138,45 @@ export function App() {
   }, [records, year, semester]);
 
 
+  // 載入全部資料：GAS 雲端 + Google 試算表來源（設定檔與本機記住的），再保留本機匯入但雲端沒有的期別
+  async function loadAllData(current) {
+    const sources = [...SHEET_SOURCES, ...getLocalSources()];
+    const [gas, sheets] = await Promise.allSettled([
+      loadFromGAS({ year: '', semester: '' }, []),
+      sources.length ? loadSheetSources(sources) : Promise.resolve({ records: [], errors: [] }),
+    ]);
+    const errors = [];
+    let next;
+    if (gas.status === 'fulfilled') next = gas.value.records;
+    else { errors.push('雲端：' + (gas.reason?.message || gas.reason)); next = current.filter(r => r.source !== 'sheet'); }
+    const sheetRecs = sheets.status === 'fulfilled' ? sheets.value.records : [];
+    if (sheets.status === 'fulfilled') errors.push(...sheets.value.errors);
+    else errors.push('試算表：' + (sheets.reason?.message || sheets.reason));
+    const sheetPeriods = new Set(sheetRecs.map(recordPeriodKey));
+    next = [...next.filter(r => !sheetPeriods.has(recordPeriodKey(r))), ...sheetRecs];
+    const covered = new Set(next.map(recordPeriodKey));
+    next = [...next, ...current.filter(r => r.source === 'file' && !covered.has(recordPeriodKey(r)))];
+    if (gas.status === 'rejected' && !sheetRecs.length) throw new Error(errors.join('；'));
+    return { records: next, errors };
+  }
+
+  function applyLoaded(next) {
+    setRecords(next);
+    resetPages();
+    // 目前期別沒有資料時，自動切到最新有資料的期別
+    if (next.length) {
+      const latest = [...new Set(next.map(r => `${r.year}年${r.semester || '上半年'}`))].sort().reverse()[0];
+      if (latest) setPeriod(p => (next.some(r => `${r.year}年${r.semester || '上半年'}` === p) ? p : latest));
+    }
+  }
+
   // 自動載入：全量拉取所有年度，不帶期別篩選（可靠、不受期別選擇影響）
   useEffect(() => {
     setLoading(true);
-    loadFromGAS({ year: '', semester: '' }, [])
-      .then(({ records: next }) => {
-        setRecords(next);
-        resetPages();
-        // 自動切到最新有資料的期別
-        if (next.length) {
-          const latest = [...new Set(next.map(r => `${r.year}年${r.semester || '上半年'}`))]
-            .sort().reverse()[0];
-          if (latest) setPeriod(p => {
-            const hasCurrent = next.some(r => `${r.year}年${r.semester || '上半年'}` === p);
-            return hasCurrent ? p : latest;
-          });
-        }
+    loadAllData(records)
+      .then(({ records: next, errors }) => {
+        applyLoaded(next);
+        if (errors.length) showMsg('部分資料載入失敗：' + errors.join('；'));
       })
       .catch(e => showMsg('載入失敗：' + e.message))
       .finally(() => setLoading(false));
@@ -192,7 +219,7 @@ export function App() {
 
   function handleDownloadTemplate() {
     const headers = ['號碼', '大隊', '分隊', '姓名', '性別', '年齡', '', '立定跳遠(cm)', '後拋擲遠(m)', '折返跑(趟)', '菱形槓硬舉(kg)', '懸吊屈體(次)', '懸吊屈體(秒)', '負重行走(kg)', '1500跑步(秒)'];
-    const example = [1, '第一大隊', '第一分隊', '王小明', '男', 35, '', 220, 8.5, 10, 80, 15, '', 20, 450];
+    const example = [1, '第一大隊', '華山分隊', '範例-王小明', '男', 35, '', 220, 8.5, 10, 80, 15, '', 20, 450];
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([headers, example]);
     XLSX.utils.book_append_sheet(wb, ws, '成績輸入');
@@ -218,24 +245,17 @@ export function App() {
   async function handleLoadData() {
     setLoading(true);
     try {
-      const { records: next } = await loadFromGAS({ year: '', semester: '' }, []);
-      setRecords(next); resetPages();
-      if (next.length) {
-        const latest = [...new Set(next.map(r => `${r.year}年${r.semester || '上半年'}`))]
-          .sort().reverse()[0];
-        if (latest) setPeriod(p => {
-          const hasCurrent = next.some(r => `${r.year}年${r.semester || '上半年'}` === p);
-          return hasCurrent ? p : latest;
-        });
-      }
-      showMsg(`已更新 ${next.length} 筆`);
+      const { records: next, errors } = await loadAllData(records);
+      applyLoaded(next);
+      showMsg(`已更新 ${next.length} 筆` + (errors.length ? '（部分失敗：' + errors.join('；') + '）' : ''));
     } catch (e) { showMsg('更新失敗：' + e.message); }
     finally { setLoading(false); }
   }
 
   async function handleSaveData() {
     if (!adminKey) return;
-    const toSave = records.filter(r => String(r.year) === String(year) && r.semester === semester);
+    const toSave = records.filter(r => String(r.year) === String(year) && r.semester === semester)
+      .map(({ source, ...r }) => r); // eslint-disable-line no-unused-vars
     if (!toSave.length) { showMsg('此年度/上下半年沒有資料'); return; }
     setLoading(true);
     try {
@@ -264,52 +284,14 @@ export function App() {
     finally { setLoading(false); }
   }
 
-  function handleImport(file) {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = e => {
-      try {
-        const wb = XLSX.read(e.target.result, { type: 'array' });
-        const ws = wb.Sheets['成績輸入'] || wb.Sheets[wb.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
-        const { year: iy, semester: is } = parsePeriod(period);
-        let added = 0, updated = 0, skipped = 0;
-        const keyMap = {};
-        records.forEach((r, i) => { keyMap[`${r.year}|${r.semester}|${r.unit}|${r.name}`] = i; });
-        const next = [...records];
-        for (let i = 1; i < rows.length; i++) {
-          const row = rows[i];
-          if (!row || !row[3]) { skipped++; continue; }
-          const name = String(row[3] || '').trim();
-          if (!name || name === '姓名' || name.startsWith('【')) { skipped++; continue; }
-          const age = parseInt(row[5]);
-          const unitVal = String(row[2] || '').trim();
-          const rec = {
-            year: iy, semester: is,
-            brigade: String(row[1] || '').trim(),
-            squad: getSquadForUnit(unitVal),
-            unit: unitVal, name,
-            gender: String(row[4] || '男').trim(),
-            age: isNaN(age) ? null : age,
-            ageGroup: getAgeGroup(age),
-            standing_jump: row[7] !== undefined && row[7] !== '' ? parseFloat(row[7]) : null,
-            ball_throw: row[8] !== undefined && row[8] !== '' ? parseFloat(row[8]) : null,
-            shuttle_run: row[9] !== undefined && row[9] !== '' ? parseFloat(row[9]) : null,
-            deadlift: row[10] !== undefined && row[10] !== '' ? parseFloat(row[10]) : null,
-            chin_up_count: row[11] !== undefined && row[11] !== '' ? parseFloat(row[11]) : null,
-            chin_up_sec: row[12] !== undefined && row[12] !== '' ? parseFloat(row[12]) : null,
-            loaded_walk: row[13] !== undefined && row[13] !== '' ? parseFloat(row[13]) : null,
-            run_1500: row[14] !== undefined && row[14] !== '' ? parseFloat(row[14]) : null,
-          };
-          const k = `${iy}|${is}|${unitVal}|${name}`;
-          if (keyMap[k] !== undefined) { rec.id = next[keyMap[k]].id; next[keyMap[k]] = rec; updated++; }
-          else { rec.id = crypto.randomUUID(); keyMap[k] = next.length; next.push(rec); added++; }
-        }
-        setRecords(next); resetPages();
-        showMsg(`匯入完成：${added} 新增，${updated} 更新，${skipped} 略過`);
-      } catch (err) { showMsg('匯入失敗：' + err.message); }
-    };
-    reader.readAsArrayBuffer(file);
+  function handleImportRecords(incoming, { mode, periods, remembered }) {
+    const tagged = incoming.map(r => ({ ...r, source: remembered ? 'sheet' : 'file' }));
+    const { records: next, added, updated } = mergeImported(records, tagged, mode);
+    setRecords(next);
+    resetPages();
+    setShowImport(false);
+    if (periods.length === 1) setPeriod(periods[0]);
+    showMsg(`匯入完成：新增 ${added} 筆、更新 ${updated} 筆` + (isAdmin ? '。要寫回雲端請按「儲存資料」' : ''));
   }
 
   function handleExportRaw() {
@@ -402,11 +384,7 @@ export function App() {
                 <button style={btnStyle('#2563eb')} onClick={() => setEditTarget({})}>新增紀錄</button>
                 <button style={btnStyle('#059669')} onClick={handleExportRaw}>匯出原始資料</button>
                 <button style={btnStyle('#059669')} onClick={handleExportResults}>匯出換算結果</button>
-                <label style={btnStyle('#059669')}>
-                  匯入Excel
-                  <input type="file" accept=".xlsx,.xls" style={{ display: 'none' }}
-                    onChange={e => { handleImport(e.target.files[0]); e.target.value = ''; }} />
-                </label>
+                <button style={btnStyle('#059669')} onClick={() => setShowImport(true)}>匯入成績</button>
                 <button style={outlineStyle('#059669')} onClick={handleDownloadTemplate}>下載範本</button>
                 <button style={btnStyle('#dc2626')} onClick={handleDeletePeriod} disabled={loading}>刪除此年度資料</button>
               </>}
@@ -494,6 +472,15 @@ export function App() {
           trainingRecords={trainingRecordsForExport}
           period={period}
           onClose={() => setShowExport(false)}
+        />
+      )}
+
+      {showImport && (
+        <ImportModal
+          defaultPeriod={period}
+          onImport={handleImportRecords}
+          onDownloadTemplate={handleDownloadTemplate}
+          onClose={() => setShowImport(false)}
         />
       )}
 
