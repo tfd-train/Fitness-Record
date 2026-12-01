@@ -13,4 +13,6 @@
 // 範例：
 //   { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/XXXX/edit#gid=0' },
 export const SHEET_SOURCES = [
+  // 115年上半年：全部-新式體能測驗成績表清稿（分頁「成績輸入」）
+  { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/1RotBgFjVbuofJxGGOUTmAynNJOU6cix7/edit#gid=266574049' },
 ];

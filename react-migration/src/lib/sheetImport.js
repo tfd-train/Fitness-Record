@@ -94,9 +94,13 @@ export function rowsToRecords(rows, period, source = 'import') {
 
     const warnings = [];
     const { year, semester } = rowPeriod(row, mapping, fallback);
-    const unit = get('unit');
-    const brigade = get('brigade') || getBrigadeForUnit(unit);
-    const squad = get('squad') || getSquadForUnit(unit) || (unit.endsWith('中隊') ? unit : '');
+    let unit = get('unit');
+    let brigade = get('brigade');
+    // 單位欄寫「第一大隊」或「大隊本部」者為大隊本部人員，比照 114 年資料格式存成 unit/squad = 大隊本部
+    const isHQ = unit === '大隊本部' || Object.prototype.hasOwnProperty.call(UNIT_MAP, unit);
+    if (isHQ) { if (unit !== '大隊本部') brigade = brigade || unit; unit = '大隊本部'; }
+    brigade = brigade || getBrigadeForUnit(unit);
+    const squad = isHQ ? '大隊本部' : (get('squad') || getSquadForUnit(unit) || (unit.endsWith('中隊') ? unit : ''));
     const gender = toGender(get('gender'));
     const ageNum = Number.parseInt(get('age'), 10);
     const age = Number.isNaN(ageNum) ? null : ageNum;
