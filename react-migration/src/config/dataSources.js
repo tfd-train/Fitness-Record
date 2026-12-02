@@ -13,6 +13,9 @@
 // 範例：
 //   { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/XXXX/edit#gid=0' },
 export const SHEET_SOURCES = [
+  // 114年：114年上半年常訓-新式體能測驗成績表（training8200 帳號；由舊後端完整轉出，2,820 筆逐筆核對無誤）
+  { year: '114', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/1ucakvTbpyRp0Ve8CwN6bVwm_UaDpCBVs/edit#gid=107418610', sheet: '114上半年' },
+  { year: '114', semester: '下半年', url: 'https://docs.google.com/spreadsheets/d/1ucakvTbpyRp0Ve8CwN6bVwm_UaDpCBVs/edit#gid=107418610', sheet: '114下半年' },
   // 115年上半年：全部-新式體能測驗成績表清稿（分頁「成績輸入」）
   { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/1RotBgFjVbuofJxGGOUTmAynNJOU6cix7/edit#gid=266574049' },
 ];

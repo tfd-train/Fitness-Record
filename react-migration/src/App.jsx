@@ -2,18 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   BRIGADES, DEFAULT_PERIOD,
-  calcRecord, getSquadForUnit, loadFromGAS, parsePeriod, recordPeriodKey,
+  calcRecord, getSquadForUnit, parsePeriod, recordPeriodKey,
 } from './lib/fitnessCore.js';
 import { getLocalSources, loadSheetSources, mergeImported } from './lib/sheetImport.js';
 import { SHEET_SOURCES } from './config/dataSources.js';
 import { pages, PAGE_SIZE, SCORE_COLS } from './constants/appConstants.js';
 import { useLocalRecords } from './hooks/useLocalRecords.js';
-import { gasPost } from './services/gasClient.js';
 import { FilterBar } from './components/FilterBar.jsx';
 import { ScoreBadge, PassBadge } from './components/badges.jsx';
 import { Pagination } from './components/Pagination.jsx';
 import { RadarChart, BarChart } from './components/Charts.jsx';
-import { RecordModal } from './components/RecordModal.jsx';
 import { ExportModal } from './components/ExportModal.jsx';
 import { ImportModal } from './components/ImportModal.jsx';
 import { TrainingPage } from './pages/TrainingPage.jsx';
@@ -22,14 +20,23 @@ import { RecordsPage } from './pages/RecordsPage.jsx';
 import { ResultsPage } from './pages/ResultsPage.jsx';
 import { AnalysisPage } from './pages/AnalysisPage.jsx';
 
+const ADMIN_HASH = '26cf2694d4491516004b9bc45b193aed9eed19b09e038034ab19be2c39a9647b'; // SHA-256('tfdtrain')
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 // ── main App ────────────────────────────────────────────────
 export function App() {
   const [page, setPage] = useState('dashboard');
   const [records, setRecords] = useLocalRecords();
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState('');
-  const [adminKey, setAdminKey] = useState(() => localStorage.getItem('admin_key') || '');
-  const isAdmin = !!adminKey;
+  // 管理者密碼只控制畫面上的匯入／匯出功能；成績資料存在 Google 試算表，能否修改由試算表共用權限控管
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try { localStorage.removeItem('admin_key'); return localStorage.getItem('fitness_admin') === ADMIN_HASH; } catch { return false; }
+  });
+  const adminKey = '';
 
   const [period, setPeriod] = useState(() => {
     // 預設選最新有資料的期別，而非當下日曆期別
@@ -50,7 +57,6 @@ export function App() {
   const [recPage, setRecPage] = useState(1);
   const [resPage, setResPage] = useState(1);
 
-  const [editTarget, setEditTarget] = useState(null); // null=closed, {}=new, record=editing
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -138,25 +144,17 @@ export function App() {
   }, [records, year, semester]);
 
 
-  // 載入全部資料：GAS 雲端 + Google 試算表來源（設定檔與本機記住的），再保留本機匯入但雲端沒有的期別
+  // 載入全部資料：成績一律來自 Google 試算表（設定檔 + 本機記住的）；本機匯入但試算表沒有的期別予以保留
   async function loadAllData(current) {
     const sources = [...SHEET_SOURCES, ...getLocalSources()];
-    const [gas, sheets] = await Promise.allSettled([
-      loadFromGAS({ year: '', semester: '' }, []),
-      sources.length ? loadSheetSources(sources) : Promise.resolve({ records: [], errors: [] }),
-    ]);
-    const errors = [];
-    let next;
-    if (gas.status === 'fulfilled') next = gas.value.records;
-    else { errors.push('雲端：' + (gas.reason?.message || gas.reason)); next = current.filter(r => r.source !== 'sheet'); }
-    const sheetRecs = sheets.status === 'fulfilled' ? sheets.value.records : [];
-    if (sheets.status === 'fulfilled') errors.push(...sheets.value.errors);
-    else errors.push('試算表：' + (sheets.reason?.message || sheets.reason));
-    const sheetPeriods = new Set(sheetRecs.map(recordPeriodKey));
-    next = [...next.filter(r => !sheetPeriods.has(recordPeriodKey(r))), ...sheetRecs];
+    const { records: sheetRecs, errors } = await loadSheetSources(sources);
+    if (!sheetRecs.length) throw new Error(errors.join('；') || '沒有設定資料來源');
+    // 某個來源讀取失敗時，該期別先沿用上次載入的資料，避免畫面整期消失
+    const loaded = new Set(sheetRecs.map(recordPeriodKey));
+    const failedKeep = errors.length ? current.filter(r => r.source === 'sheet' && !loaded.has(recordPeriodKey(r))) : [];
+    let next = [...sheetRecs, ...failedKeep];
     const covered = new Set(next.map(recordPeriodKey));
     next = [...next, ...current.filter(r => r.source === 'file' && !covered.has(recordPeriodKey(r)))];
-    if (gas.status === 'rejected' && !sheetRecs.length) throw new Error(errors.join('；'));
     return { records: next, errors };
   }
 
@@ -182,41 +180,6 @@ export function App() {
       .finally(() => setLoading(false));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function handleModalSave(rec) {
-    const idx = records.findIndex(r => r.id === rec.id);
-    if (idx < 0 && String(rec.year) === '114') { showMsg('114年資料已封存，只開放建立 115年上半年 資料'); return; }
-    const next = idx >= 0 ? records.map(r => r.id === rec.id ? rec : r) : [...records, rec];
-    setRecords(next);
-    resetPages();
-    setEditTarget(null);
-    if (adminKey) {
-      try {
-        await gasPost({ action: 'upsert', adminKey, record: JSON.stringify(rec) });
-        showMsg(idx >= 0 ? '已更新' : '已新增');
-      } catch {
-        showMsg('儲存失敗，請稍後再試');
-      }
-    } else {
-      showMsg(idx >= 0 ? '已更新' : '已新增');
-    }
-  }
-  async function handleModalDelete(id) {
-    const rec = records.find(r => r.id === id);
-    if (rec && String(rec.year) === '114') { showMsg('114年資料已封存，無法刪除'); return; }
-    setRecords(records.filter(r => r.id !== id));
-    setEditTarget(null);
-    if (adminKey && rec) {
-      try {
-        await gasPost({ action: 'delete', adminKey, id, year: rec.year });
-        showMsg('已刪除');
-      } catch {
-        showMsg('刪除失敗，請稍後再試');
-      }
-    } else {
-      showMsg('已刪除');
-    }
-  }
-
   function handleDownloadTemplate() {
     const headers = ['號碼', '大隊', '分隊', '姓名', '性別', '年齡', '', '立定跳遠(cm)', '後拋擲遠(m)', '折返跑(趟)', '菱形槓硬舉(kg)', '懸吊屈體(次)', '懸吊屈體(秒)', '負重行走(kg)', '1500跑步(秒)'];
     const example = [1, '第一大隊', '華山分隊', '範例-王小明', '男', 35, '', 220, 8.5, 10, 80, 15, '', 20, 450];
@@ -229,18 +192,22 @@ export function App() {
   function resetPages() { setRecPage(1); setResPage(1); }
   function showMsg(text) { setMsg(text); setTimeout(() => setMsg(''), 4000); }
 
-  function handleAdminLogin() {
-    const key = window.prompt('請輸入管理者金鑰');
-    if (!key) return;
-    setAdminKey(key);
-    localStorage.setItem('admin_key', key);
+  async function handleAdminLogin() {
+    const key = window.prompt('請輸入管理者密碼');
+    if (key === null) return;
+    if ((await sha256Hex(key.trim())) !== ADMIN_HASH) { window.alert('密碼錯誤，請重新輸入'); return; }
+    setIsAdmin(true);
+    try { localStorage.setItem('fitness_admin', ADMIN_HASH); } catch {}
     showMsg('管理者模式已啟用');
   }
   function handleAdminLogout() {
-    setAdminKey('');
-    localStorage.removeItem('admin_key');
+    setIsAdmin(false);
+    try { localStorage.removeItem('fitness_admin'); } catch {}
     showMsg('已登出');
   }
+
+  // 目前期別對應的 Google 試算表（管理者由此直接編輯成績）
+  const periodSheet = SHEET_SOURCES.find(s => s.year === year && s.semester === semester);
 
   async function handleLoadData() {
     setLoading(true);
@@ -249,38 +216,6 @@ export function App() {
       applyLoaded(next);
       showMsg(`已更新 ${next.length} 筆` + (errors.length ? '（部分失敗：' + errors.join('；') + '）' : ''));
     } catch (e) { showMsg('更新失敗：' + e.message); }
-    finally { setLoading(false); }
-  }
-
-  async function handleSaveData() {
-    if (!adminKey) return;
-    const toSave = records.filter(r => String(r.year) === String(year) && r.semester === semester)
-      .map(({ source, ...r }) => r); // eslint-disable-line no-unused-vars
-    if (!toSave.length) { showMsg('此年度/上下半年沒有資料'); return; }
-    setLoading(true);
-    try {
-      const data = await gasPost({ action: 'save', adminKey, year, semester, records: JSON.stringify(toSave) });
-      if (data.ok) showMsg(`已儲存 ${data.saved} 筆`);
-      else showMsg('儲存失敗：' + (data.error || ''));
-    } catch (e) { showMsg('儲存失敗：' + e.message); }
-    finally { setLoading(false); }
-  }
-
-  async function handleDeletePeriod() {
-    if (!adminKey) return;
-    if (!year || !semester) { showMsg('請先選擇年度'); return; }
-    if (year === '114') { showMsg('114年資料已封存，無法刪除整年度資料'); return; }
-    const label = `${year}年${semester}`;
-    if (!window.confirm(`確定要刪除「${label}」的所有資料嗎？此操作無法復原。`)) return;
-    setLoading(true);
-    try {
-      const data = await gasPost({ action: 'deletePeriod', adminKey, year, semester });
-      if (data.ok) {
-        const next = records.filter(r => !(String(r.year) === String(year) && r.semester === semester));
-        setRecords(next); resetPages();
-        showMsg(`已刪除 ${data.deleted} 筆`);
-      } else showMsg('刪除失敗：' + (data.error || ''));
-    } catch (e) { showMsg('刪除失敗：' + e.message); }
     finally { setLoading(false); }
   }
 
@@ -380,13 +315,15 @@ export function App() {
                 {loading ? '更新中...' : '更新資料'}
               </button>
               {isAdmin && <>
-                <button style={btnStyle('#059669')} onClick={handleSaveData} disabled={loading}>儲存資料</button>
-                <button style={btnStyle('#2563eb')} onClick={() => setEditTarget({})}>新增紀錄</button>
+                {periodSheet && (
+                  <a href={periodSheet.url} target="_blank" rel="noopener noreferrer" style={{ ...btnStyle('#2563eb'), textDecoration: 'none' }}>
+                    編輯{period}試算表
+                  </a>
+                )}
                 <button style={btnStyle('#059669')} onClick={handleExportRaw}>匯出原始資料</button>
                 <button style={btnStyle('#059669')} onClick={handleExportResults}>匯出換算結果</button>
                 <button style={btnStyle('#059669')} onClick={() => setShowImport(true)}>匯入成績</button>
                 <button style={outlineStyle('#059669')} onClick={handleDownloadTemplate}>下載範本</button>
-                <button style={btnStyle('#dc2626')} onClick={handleDeletePeriod} disabled={loading}>刪除此年度資料</button>
               </>}
             </div>
           </section>
@@ -422,7 +359,6 @@ export function App() {
             filtered={filtered}
             recPage={recPage}
             setRecPage={setRecPage}
-            setEditTarget={setEditTarget}
           />
         )}
 
@@ -484,15 +420,6 @@ export function App() {
         />
       )}
 
-      {editTarget !== null && (
-        <RecordModal
-          record={Object.keys(editTarget).length ? editTarget : null}
-          period={period}
-          onSave={handleModalSave}
-          onDelete={handleModalDelete}
-          onClose={() => setEditTarget(null)}
-        />
-      )}
     </div>
   );
 }
