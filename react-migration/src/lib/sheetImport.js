@@ -15,6 +15,7 @@ export const FIELDS = [
   { key: 'name', label: '姓名', required: true, test: h => h.includes('姓名') },
   { key: 'gender', label: '性別', required: true, test: h => h.includes('性別') },
   { key: 'age', label: '年齡', required: true, test: h => h.includes('年齡') && !h.includes('層') },
+  { key: 'ageGroup', label: '年齡層', test: h => h.includes('年齡層') },
   { key: 'standing_jump', label: '立定跳遠', score: true, test: h => h.includes('立定跳遠') || h === '立跳' },
   { key: 'ball_throw', label: '後拋擲遠', score: true, test: h => h.includes('後拋') },
   { key: 'shuttle_run', label: '折返跑', score: true, test: h => h.includes('折返') },
@@ -77,7 +78,14 @@ function rowPeriod(row, mapping, fallback) {
  * 把試算表的二維陣列轉成成績紀錄。
  * @returns {{ records, rows: [{record, warnings, error}], mapping, headers, missing }}
  */
-export function rowsToRecords(rows, period, source = 'import') {
+const AGE_GROUPS = ['20-29', '30-39', '40-49', '50+'];
+function toAgeGroup(v) {
+  const s = String(v ?? '').replace(/\s/g, '').replace(/[～~–—]/g, '-').replace('以上', '+');
+  return AGE_GROUPS.find(g => s === g || s.startsWith(g.replace('+', ''))) || '';
+}
+
+// allowArchived：設定檔登記的資料來源可載入 114 年（已封存）資料；手動匯入則一律擋下
+export function rowsToRecords(rows, period, source = 'import', { allowArchived = false } = {}) {
   const fallback = parsePeriod(period);
   const { headerIdx, mapping, headers } = mapColumns(rows);
   const missing = FIELDS.filter(f => f.required && mapping[f.key] === undefined).map(f => f.label);
@@ -108,19 +116,20 @@ export function rowsToRecords(rows, period, source = 'import') {
     const record = {
       year, semester, brigade, squad, unit, name,
       gender: gender || '男',
-      age, ageGroup: getAgeGroup(age),
+      // 有年齡就依年齡分組；沒有年齡時採用表上的「年齡層」
+      age, ageGroup: age !== null ? getAgeGroup(age) : (toAgeGroup(get('ageGroup')) || getAgeGroup(age)),
       source,
     };
     for (const f of SCORE_FIELDS) record[f.key] = toNum(get(f.key));
 
     let error = '';
     if (!year || !semester) error = '無法判斷期別';
-    else if (year === '114') error = '114年資料已封存，不可匯入';
+    else if (year === '114' && !allowArchived) error = '114年資料已封存，不可匯入';
     if (!unit) warnings.push('缺分隊');
     else if (!KNOWN_UNITS.has(unit)) warnings.push(`「${unit}」不在單位清單`);
     if (!brigade) warnings.push('缺大隊');
     if (!gender) warnings.push(get('gender') ? `性別「${get('gender')}」無法辨識，暫以男計` : '缺性別，暫以男計');
-    if (age === null) warnings.push('缺年齡');
+    if (age === null) warnings.push(toAgeGroup(get('ageGroup')) ? `缺年齡，依年齡層 ${record.ageGroup} 換算` : '缺年齡，暫以 20-29 換算');
     if (SCORE_FIELDS.every(f => record[f.key] === null)) warnings.push('沒有任何成績');
 
     const key = `${year}|${semester}|${unit}|${name}`;
@@ -210,7 +219,7 @@ export function forgetSource(src) {
 export async function loadSheetSources(sources) {
   const results = await Promise.allSettled(sources.map(async src => {
     const rows = await fetchSheetRows(src);
-    return rowsToRecords(rows, `${src.year}年${src.semester}`, 'sheet').records;
+    return rowsToRecords(rows, `${src.year}年${src.semester}`, 'sheet', { allowArchived: true }).records;
   }));
   const records = [];
   const errors = [];
