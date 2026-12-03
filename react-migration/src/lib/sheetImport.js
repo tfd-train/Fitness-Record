@@ -1,3 +1,4 @@
+import { gatewayEnabled, gatewaySheet } from './gateway.js';
 import * as XLSX from 'xlsx';
 import { UNIT_MAP, getAgeGroup, getBrigadeForUnit, getSquadForUnit, parsePeriod, recordPeriodKey } from './fitnessCore.js';
 
@@ -153,6 +154,10 @@ export function parseSheetUrl(input) {
 export async function fetchSheetRows({ url, sheet }) {
   const { id, gid } = parseSheetUrl(url);
   if (!id) throw new Error('看不懂這個網址，請貼上 Google 試算表的網址');
+  if (gatewayEnabled()) {
+    try { return await gatewaySheet({ id, gid, sheet }); }
+    catch (e) { if (e.code) throw e; /* 非白名單等閘道錯誤：退回直接讀取公開試算表 */ }
+  }
   const p = new URLSearchParams({ tqx: 'out:csv', headers: '1' });
   if (sheet) p.set('sheet', sheet);
   else if (gid) p.set('gid', gid);

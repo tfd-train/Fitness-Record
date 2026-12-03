@@ -7,7 +7,8 @@ import {
 import { getLocalSources, loadSheetSources, mergeImported } from './lib/sheetImport.js';
 import { SHEET_SOURCES } from './config/dataSources.js';
 import { pages, PAGE_SIZE, SCORE_COLS } from './constants/appConstants.js';
-import { useLocalRecords } from './hooks/useLocalRecords.js';
+import { useLocalRecords, readCachedRecords } from './hooks/useLocalRecords.js';
+import { gatewayEnabled, hasSession, login, logout } from './lib/gateway.js';
 import { FilterBar } from './components/FilterBar.jsx';
 import { ScoreBadge, PassBadge } from './components/badges.jsx';
 import { Pagination } from './components/Pagination.jsx';
@@ -26,8 +27,48 @@ async function sha256Hex(text) {
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-// ── main App ────────────────────────────────────────────────
+// ── 通關密碼登入頁（設定資料閘道後才會出現）──────────────────
+function LoginGate({ onOk }) {
+  const [pw, setPw] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(e) {
+    e.preventDefault();
+    if (!pw.trim() || busy) return;
+    setBusy(true); setErr('');
+    try { await login(pw.trim()); onOk(); }
+    catch (ex) { setErr(ex.message); setPw(''); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#f1f5f9', padding: 16 }}>
+      <form onSubmit={submit} style={{ width: '100%', maxWidth: 360, background: '#fff', borderRadius: 12, padding: '28px 24px', boxShadow: '0 10px 30px rgba(15,23,42,.12)' }}>
+        <div style={{ textAlign: 'center', marginBottom: 18 }}>
+          <i className="ri-shield-keyhole-line" style={{ fontSize: 36, color: '#dc2626' }}></i>
+          <h2 style={{ margin: '6px 0 4px', fontSize: 18 }}>常訓體能成績管理系統</h2>
+          <p style={{ margin: 0, fontSize: 13, color: '#64748b' }}>請輸入通關密碼以讀取體能測驗成績</p>
+        </div>
+        <input type="password" autoFocus autoComplete="current-password" aria-label="通關密碼" placeholder="通關密碼"
+          value={pw} onChange={e => setPw(e.target.value)}
+          style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 15 }} />
+        {err && <div role="alert" style={{ color: '#dc2626', fontSize: 13, marginTop: 8 }}>{err}</div>}
+        <button type="submit" disabled={busy}
+          style={{ width: '100%', marginTop: 14, padding: '10px 12px', border: 0, borderRadius: 8, background: busy ? '#94a3b8' : '#dc2626', color: '#fff', fontSize: 15, cursor: busy ? 'default' : 'pointer' }}>
+          {busy ? '驗證中…' : '登入'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 export function App() {
+  const [authed, setAuthed] = useState(() => !gatewayEnabled() || hasSession());
+  if (!authed) return <LoginGate onOk={() => setAuthed(true)} />;
+  return <MainApp />;
+}
+
+// ── main App ────────────────────────────────────────────────
+function MainApp() {
   const [page, setPage] = useState('dashboard');
   const [records, setRecords] = useLocalRecords();
   const [loading, setLoading] = useState(false);
@@ -41,7 +82,7 @@ export function App() {
   const [period, setPeriod] = useState(() => {
     // 預設選最新有資料的期別，而非當下日曆期別
     try {
-      const recs = JSON.parse(localStorage.getItem('fitness_records') || '[]');
+      const recs = readCachedRecords();
       if (recs?.length) {
         const latest = [...new Set(recs.map(r => `${r.year}年${r.semester || '上半年'}`))]
           .sort().reverse()[0];
@@ -301,6 +342,11 @@ export function App() {
             {isAdmin
               ? <button onClick={handleAdminLogout} style={outlineStyle('#dc2626')}>登出管理者</button>
               : <button onClick={handleAdminLogin} style={outlineStyle()}>管理者登入</button>}
+            {gatewayEnabled() && (
+              <button onClick={() => { logout(); location.reload(); }} style={{ ...outlineStyle(), display:'flex', alignItems:'center', gap:4 }} title="登出並清除本頁暫存成績">
+                <i className="ri-logout-box-r-line"></i>登出
+              </button>
+            )}
           </div>
         </header>
 

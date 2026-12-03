@@ -19,3 +19,10 @@ export const SHEET_SOURCES = [
   // 115年上半年：全部-新式體能測驗成績表清稿（分頁「成績輸入」）
   { year: '115', semester: '上半年', url: 'https://docs.google.com/spreadsheets/d/1RotBgFjVbuofJxGGOUTmAynNJOU6cix7/edit#gid=266574049' },
 ];
+
+// ── 資料閘道（通關密碼保護）────────────────────────────────
+// 部署 Google Apps Script 資料閘道後，把網頁應用程式網址（…/exec）貼在下面。
+// 填入後：開啟系統須先輸入通關密碼，成績改由閘道讀取，試算表即可改為「限制」不公開。
+// 留空則維持舊方式（直接讀取公開試算表、不需登入）。
+// 通關密碼存放在私人試算表「通關設定」分頁 B1，不寫在程式碼裡。
+export const DATA_API = import.meta.env.VITE_DATA_API || '';
