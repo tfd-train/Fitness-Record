@@ -81,6 +81,8 @@ export function calcScore(gender, ageGroup, item, value) {
   const lookup = CONV_TABLE?.[gender]?.[ag]?.[item];
   if (!lookup || !lookup.length) return 0;
   const op = lookup[0].op;
+  // 計時項目（越少越好，如 1500 公尺）登錄 0 或負數代表未測驗，不可視為「跑得最快」而給滿分
+  if (op === '<=' && v <= 0) return 0;
   let best = 0;
   for (const row of lookup) {
     const passed = op === '<=' ? v <= row.val : v >= row.val;
