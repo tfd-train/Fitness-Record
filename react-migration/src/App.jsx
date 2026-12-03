@@ -48,7 +48,7 @@ function LoginGate({ onOk }) {
           <h2 style={{ margin: '6px 0 4px', fontSize: 18 }}>常訓體能成績管理系統</h2>
           <p style={{ margin: 0, fontSize: 13, color: '#64748b' }}>請輸入通關密碼以讀取體能測驗成績</p>
         </div>
-        <input type="password" autoFocus autoComplete="current-password" aria-label="通關密碼" placeholder="通關密碼"
+        <input type="password" autoFocus autoComplete="off" data-lpignore="true" aria-label="通關密碼" placeholder="通關密碼"
           value={pw} onChange={e => setPw(e.target.value)}
           style={{ width: '100%', boxSizing: 'border-box', padding: '10px 12px', border: '1px solid #cbd5e1', borderRadius: 8, fontSize: 15 }} />
         {err && <div role="alert" style={{ color: '#dc2626', fontSize: 13, marginTop: 8 }}>{err}</div>}
@@ -62,6 +62,7 @@ function LoginGate({ onOk }) {
 }
 
 export function App() {
+  // 每次開啟（含重新整理）都要重新輸入通關密碼
   const [authed, setAuthed] = useState(() => !gatewayEnabled() || hasSession());
   if (!authed) return <LoginGate onOk={() => setAuthed(true)} />;
   return <MainApp />;
@@ -75,7 +76,9 @@ function MainApp() {
   const [msg, setMsg] = useState('');
   // 管理者密碼只控制畫面上的匯入／匯出功能；成績資料存在 Google 試算表，能否修改由試算表共用權限控管
   const [isAdmin, setIsAdmin] = useState(() => {
-    try { localStorage.removeItem('admin_key'); return localStorage.getItem('fitness_admin') === ADMIN_HASH; } catch { return false; }
+    // 管理者模式也不記在本機：每次開啟都要重新登入
+    try { localStorage.removeItem('admin_key'); localStorage.removeItem('fitness_admin'); } catch {}
+    return false;
   });
   const adminKey = '';
 
@@ -238,7 +241,6 @@ function MainApp() {
     if (key === null) return;
     if ((await sha256Hex(key.trim())) !== ADMIN_HASH) { window.alert('密碼錯誤，請重新輸入'); return; }
     setIsAdmin(true);
-    try { localStorage.setItem('fitness_admin', ADMIN_HASH); } catch {}
     showMsg('管理者模式已啟用');
   }
   function handleAdminLogout() {
@@ -343,7 +345,7 @@ function MainApp() {
               ? <button onClick={handleAdminLogout} style={outlineStyle('#dc2626')}>登出管理者</button>
               : <button onClick={handleAdminLogin} style={outlineStyle()}>管理者登入</button>}
             {gatewayEnabled() && (
-              <button onClick={() => { logout(); location.reload(); }} style={{ ...outlineStyle(), display:'flex', alignItems:'center', gap:4 }} title="登出並清除本頁暫存成績">
+              <button onClick={() => { logout(); location.reload(); }} style={{ ...outlineStyle(), display:'flex', alignItems:'center', gap:4 }} title="登出">
                 <i className="ri-logout-box-r-line"></i>登出
               </button>
             )}

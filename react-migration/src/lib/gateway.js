@@ -1,9 +1,9 @@
 // 資料閘道：所有成績經 Google Apps Script 讀取，須附通關密碼
 import { DATA_API } from '../config/dataSources.js';
 
-const KEY = 'fitPw';
+// 通關密碼只放在記憶體：重新整理、關閉分頁或重開網頁都必須重新登入，不在本機留下任何紀錄
 let pw = '';
-try { pw = sessionStorage.getItem(KEY) || ''; } catch {}
+try { sessionStorage.removeItem('fitPw'); sessionStorage.removeItem('fitness_records'); } catch {}
 
 export const gatewayEnabled = () => !!DATA_API;
 export const hasSession = () => !!pw;
@@ -32,12 +32,10 @@ export async function apiCall(body, password = pw) {
 export async function login(password) {
   await apiCall({ action: 'login' }, password);
   pw = password;
-  try { sessionStorage.setItem(KEY, password); } catch {}
 }
 
 export function logout() {
   pw = '';
-  try { sessionStorage.removeItem(KEY); sessionStorage.removeItem('fitness_records'); } catch {}
 }
 
 // 讀取單一試算表分頁，回傳二維陣列（與 XLSX sheet_to_json header:1 相同格式）
